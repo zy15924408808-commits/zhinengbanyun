@@ -227,7 +227,7 @@ static HAL_StatusTypeDef Motor_ReadPosition(BSP_X42S_t motor, uint32_t timeout_t
 
 /* ---- 直线里程计测试参数 ---- */
 #define MOTOR_ACK_TIMEOUT_MS    200U        /* 等待单条电机应答的上限 */
-#define IMU_MAX_AGE_MS          300U        /* IMU 航向超过这个时间没更新就认为失效 */
+#define IMU_MAX_AGE_MS          100U        /* IMU 航向超过这个时间没更新就认为失效 */
 
 #define ODOM_PERIOD_MS          20U         /* 里程计更新周期 */
 #define ODOM_LOG_EVERY          10U         /* 每10个周期（200ms）打印一次位姿 */

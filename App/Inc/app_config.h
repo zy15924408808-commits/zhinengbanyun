@@ -16,10 +16,10 @@
 #define ODOM_TEST_MODE_FORWARD      0           /* 前进1m */
 #define ODOM_TEST_MODE_STRAFE       1           /* 向左横移1m */
 #define ODOM_TEST_MODE_SPIN         2           /* 原地左转360° */
-#define ODOM_TEST_MODE              ODOM_TEST_MODE_FORWARD 
+#define ODOM_TEST_MODE              ODOM_TEST_MODE_FORWARD
 
 /* ---- IMU 上报和轮询：测量实验时一次只改一个数 ---- */
-#define IMU_REPORT_INTERVAL_MS      10         /* BNO080上报间隔，单位ms */
+#define IMU_REPORT_INTERVAL_MS      20         /* BNO080上报间隔，单位ms */
 #define IMU_POLL_PERIOD_MS          5         /* 传感器任务轮询周期，单位ms */
 
 /* ---- 日志开关：1 打开，0 关闭 ---- */

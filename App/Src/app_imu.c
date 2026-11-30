@@ -89,18 +89,20 @@ void App_Imu_LogStats(BSP_BNO080_t imu, uint32_t read_ms)
     }
 
     BSP_BNO080_GetStats(imu, &now);
-
-    /* 全部用累计值相减得到这一秒的增量；32 位计数回绕时无符号减法也正确 */
-    Log_Printf("IMU t:%lus int:%lu rx:%lu fail:%lu gap:%lu long:%lu len:%u-%u rd:%lums\r\n",
-               (unsigned long)(tick / 1000U),
-               (unsigned long)(now.int_count - prev.int_count),
-               (unsigned long)(now.rx_count - prev.rx_count),
-               (unsigned long)(now.fail_count - prev.fail_count),
-               (unsigned long)(now.seq_gap_count - prev.seq_gap_count),
-               (unsigned long)(now.long_packet_count - prev.long_packet_count),
-               (unsigned int)now.min_length,
-               (unsigned int)now.max_length,
-               (unsigned long)max_read_ms);
+    
+    Log_Printf("IMU t:%lus int:%lu rx:%lu fail:%lu err:%lu emp:%lu spur:%lu gap:%lu long:%lu len:%u-%u rd:%lums\r\n",
+            (unsigned long)(tick / 1000U),
+            (unsigned long)(now.int_count - prev.int_count),
+            (unsigned long)(now.rx_count - prev.rx_count),
+            (unsigned long)(now.fail_count - prev.fail_count),
+            (unsigned long)(now.i2c_error_count - prev.i2c_error_count),
+            (unsigned long)(now.empty_count - prev.empty_count),
+            (unsigned long)(now.spurious_count - prev.spurious_count),
+            (unsigned long)(now.seq_gap_count - prev.seq_gap_count),
+            (unsigned long)(now.long_packet_count - prev.long_packet_count),
+            (unsigned int)now.min_length,
+            (unsigned int)now.max_length,
+            (unsigned long)max_read_ms);
 
     prev = now;
     last_tick = tick;

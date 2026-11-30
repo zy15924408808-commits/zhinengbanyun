@@ -28,6 +28,9 @@ typedef struct
 {
     volatile uint32_t int_count;        /* INT下降沿次数：只在中断里面累加（单写者） */
     uint32_t rx_count;                  /* 成功解析的旋转向量上报个数 */
+    uint32_t i2c_error_count;           /* I2C传输返回错误（NACK、超时等），是fail_count的一部分 */
+    uint32_t empty_count;               /* 读到长度字段小于4的空包，是fail_count的一部分 */
+    uint32_t spurious_count;            /* 读包前INT脚已经是高电平，标志却是置为的：只统计，不改变读包行为 */
     uint32_t fail_count;                /* 读包失败次数：I2C出错，或者标志位后读到空包 */
     uint32_t seq_gap_count;             /* 序号缺口累计：IMU产生了但主机没收到的上报个数 */
     uint32_t long_packet_count;         /* 比已见过的最短包更长的包个数：说明多个上报备拼进了同一个包 */

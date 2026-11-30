@@ -47,6 +47,7 @@ static bool BNO080_ReceivePacket(BSP_BNO080_t bno)
     /* 先读取4字节SHTP包头 */
     if(HAL_I2C_Master_Receive(bno->hi2c, bno->addr << 1, bno->shtp_header, 4, 500) != HAL_OK)
     {
+        bno->stats.i2c_error_count++;
         return false;
     }
 
@@ -54,6 +55,7 @@ static bool BNO080_ReceivePacket(BSP_BNO080_t bno)
     packet_length = (((uint16_t)bno->shtp_header[1] << 8) | bno->shtp_header[0]) & 0x7FFFU;
     if(packet_length < 4U)
     {
+        bno->stats.empty_count++;
         return false;
     }
 
@@ -73,6 +75,7 @@ static bool BNO080_ReceivePacket(BSP_BNO080_t bno)
         /* 将完整数据读取到 rx_buf中 */
         if(HAL_I2C_Master_Receive(bno->hi2c, bno->addr << 1, rx_buf, request_length, 500) != HAL_OK)
         {
+            bno->stats.i2c_error_count++;
             return false;
         }
 
@@ -324,7 +327,12 @@ bool BSP_BNO080_DataAvailable(BSP_BNO080_t bno)
     }
 
     bno->data_ready_flag = 0;
-
+    /* 诊断：INT低电平有效，标志是置为的但此刻引脚已经是高电平，说明数据可能已经被读走了 */
+    if(HAL_GPIO_ReadPin(bno->int_port, bno->int_pin) == GPIO_PIN_SET)
+    {
+        bno->stats.spurious_count++;
+    }
+    
     if(!BNO080_ReceivePacket(bno))
     {
         bno->stats.fail_count++;
