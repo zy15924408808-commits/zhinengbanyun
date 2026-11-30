@@ -51,9 +51,9 @@ void App_RTOS_Init(void)
         Error_Handler();
         return;
     }
-
+    /* 注册接收回调函数 */
     BSP_USART_SetRxCallback(motor_uart, MotorUartRxCallback);
-
+    /* 创建电机接收任务 */
     MotorRxTaskHandle = osThreadNew(StartMotorRxTask, NULL, &MotorRxTask_attributes);
 
     if (MotorRxTaskHandle == NULL)
@@ -65,6 +65,7 @@ void App_RTOS_Init(void)
 
 static void StartMotorRxTask(void *argument)
 {
+    /* 接收从原始数据队列取出的数据 */
     MotorRxChunk_t message;
     HAL_StatusTypeDef status;
     uint16_t i;

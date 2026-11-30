@@ -2,9 +2,12 @@
 #include "FreeRTOS.h"
 #include "task.h"
 #include "cmsis_os.h"
+#include "app_config.h"
+#include "log.h"
 #include <stddef.h>
 
 #define APP_IMU_DEG_TO_RAD  (3.14159265f / 180.f)
+#define APP_IMU_STATS_PERIOD_MS 1000U   /* 统计打印周期 */
 
 /* 传感器任务写、控制任务读：三个变量必须一起读写，用临界区保护 */
 static float imu_yaw_rad = 0.0f;        /* 保存IMU测量的角度 */
@@ -58,4 +61,52 @@ bool App_Imu_GetYawRad(float *yaw_rad, uint32_t max_age_ms)
 
     *yaw_rad = yaw;
     return true;
+}
+
+void App_Imu_LogStats(BSP_BNO080_t imu, uint32_t read_ms)
+{
+#if APP_LOG_IMU_STATS
+    static BNO080_Stats_t prev;         /* 上一次打印时的累计值 */
+    static uint32_t last_tick = 0U;     /* 上一次打印的时刻 */
+    static uint32_t max_read_ms = 0U;   /* 本统计窗口内的最大读包耗时 */
+    BNO080_Stats_t now;
+    uint32_t tick;
+
+    if(imu == NULL)
+    {
+        return;
+    }
+
+    if(read_ms > max_read_ms)
+    {
+        max_read_ms = read_ms;
+    }
+
+    tick = osKernelGetTickCount();
+    if((tick - last_tick) < APP_IMU_STATS_PERIOD_MS)
+    {
+        return;
+    }
+
+    BSP_BNO080_GetStats(imu, &now);
+
+    /* 全部用累计值相减得到这一秒的增量；32 位计数回绕时无符号减法也正确 */
+    Log_Printf("IMU t:%lus int:%lu rx:%lu fail:%lu gap:%lu long:%lu len:%u-%u rd:%lums\r\n",
+               (unsigned long)(tick / 1000U),
+               (unsigned long)(now.int_count - prev.int_count),
+               (unsigned long)(now.rx_count - prev.rx_count),
+               (unsigned long)(now.fail_count - prev.fail_count),
+               (unsigned long)(now.seq_gap_count - prev.seq_gap_count),
+               (unsigned long)(now.long_packet_count - prev.long_packet_count),
+               (unsigned int)now.min_length,
+               (unsigned int)now.max_length,
+               (unsigned long)max_read_ms);
+
+    prev = now;
+    last_tick = tick;
+    max_read_ms = 0U;
+#else
+    (void)imu;
+    (void)read_ms;
+#endif
 }

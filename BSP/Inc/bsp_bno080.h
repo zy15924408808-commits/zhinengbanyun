@@ -23,6 +23,20 @@
 #define BNO080_Q_POINT_GYROSCOPE      9             /* 陀螺仪Q格式小数点位置 */
 #define BNO080_Q_POINT_ROTATION_VECTOR 14           /* 旋转向量Q格式小数点位置 */
 
+/* 接收统计：用来测量实际上报速率、丢包和包拼接情况（只用于诊断，不影响数据路径） */
+typedef struct
+{
+    volatile uint32_t int_count;        /* INT下降沿次数：只在中断里面累加（单写者） */
+    uint32_t rx_count;                  /* 成功解析的旋转向量上报个数 */
+    uint32_t fail_count;                /* 读包失败次数：I2C出错，或者标志位后读到空包 */
+    uint32_t seq_gap_count;             /* 序号缺口累计：IMU产生了但主机没收到的上报个数 */
+    uint32_t long_packet_count;         /* 比已见过的最短包更长的包个数：说明多个上报备拼进了同一个包 */
+    uint16_t min_length;                /* 已经见过的最短SHTP包长度(含4字节包头) */
+    uint16_t max_length;                /* 已经见过的最长SHTP包长度(含4字节包头) */
+    uint8_t  last_seq;                  /* 上一个上报的序号 */
+    uint8_t  seq_valid;                 /* last_seq是否有效（收到第一个上报之前为0）*/
+}BNO080_Stats_t;
+
 /* BNO080对象 */
 struct bsp_bno080
 {
@@ -39,7 +53,8 @@ struct bsp_bno080
     uint8_t             shtp_data[BNO080_MAX_PACKET_SIZE]; /* 暂存从BNO080读取出来的SHTP数据 */
     uint8_t             sequence_number[6]; /* 每个通道独立的包序列号 */
 
-    volatile uint8_t    data_ready_flag; /* INT中断置位, 任务读取后清零 */
+    volatile uint8_t    data_ready_flag;    /* INT中断置位, 任务读取后清零 */
+    BNO080_Stats_t      stats;              /* 接收统计 */
     uint8_t             is_initialized;
 
     /* 解析后的传感器数据（已转换为浮点） */
@@ -69,6 +84,11 @@ void BSP_BNO080_EnableGyro(BSP_BNO080_t bno, uint16_t interval_ms);
 
 /* 使能不使用磁力计的旋转向量，interval_ms 单位为毫秒 */
 void BSP_BNO080_EnableGameRotationVector(BSP_BNO080_t bno, uint16_t interval_ms);
+
+/* 取出接收统计的一份拷贝：计数都是累计值，求速率请用两次读数相减
+ * 注意：seq_gap_count只在只使能一种旋转向量上报时有意义（两种上报的序号各自独立）
+*/
+void BSP_BNO080_GetStats(BSP_BNO080_t bno, BNO080_Stats_t *out);
 
 /* 读取已解析好的传感器数据(浮点值) */
 void BSP_BNO080_GetQuaternion(BSP_BNO080_t bno, float *i, float *j, float *k, float *real);

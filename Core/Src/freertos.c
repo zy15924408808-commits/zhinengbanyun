@@ -197,12 +197,18 @@ void StartSensor(void *argument)
   float qk;
   float qreal;
   float yaw_deg;
-  BSP_BNO080_EnableGameRotationVector(imu, 100);
+  uint32_t read_start;
+  uint32_t read_ms;
+  BSP_BNO080_EnableGameRotationVector(imu, IMU_REPORT_INTERVAL_MS);
   /* Infinite loop */
   for(;;)
   {
+    read_ms = 0U;
+    read_start = osKernelGetTickCount();
       if(BSP_BNO080_DataAvailable(imu))
       {
+        /* 读包耗时：1ms分辨率；被高优先级任务打断时会偏大，只能当上限 */
+        read_ms = osKernelGetTickCount() - read_start;
         BSP_BNO080_GetQuaternion(imu, &qi, &qj, &qk, &qreal);
 #if APP_LOG_IMU
         /* BNO080输出的姿态四元数 */
@@ -224,7 +230,8 @@ void StartSensor(void *argument)
           Log_Printf("Yaw invalid\r\n");
         }
       }
-      osDelay(100);
+      App_Imu_LogStats(imu, read_ms);
+      osDelay(IMU_POLL_PERIOD_MS);
   }
   /* USER CODE END StartSensor */
 }
