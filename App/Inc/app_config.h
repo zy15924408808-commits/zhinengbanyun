@@ -22,6 +22,13 @@
 #define IMU_REPORT_INTERVAL_MS      20         /* BNO080上报间隔，单位ms */
 #define IMU_POLL_PERIOD_MS          5         /* 传感器任务轮询周期，单位ms */
 
+/* ---- 航向保持：前进、横移时用 IMU 航向修正转向 ---- */
+#define HEADING_HOLD_ENABLE         1           /* 1打开航向保持，0关闭（用来和不保持的结果做对比） */
+#define HEADING_KP_RPM_PER_DEG      1.0f        /* 比例增益：航向每偏1度，叠加多少rpm的转向分量 */
+#define HEADING_MAX_TURN_RPM        6           /* 转向分量绝对值上限（rpm），测试速度是60rpm，所以最多占10% */
+#define HEADING_DEADBAND_DEG        0.7f        /* 死区：航向误差绝对值小于它时输出0，不能为负：为0表示不要死区 */
+#define HEADING_ABORT_DEG           15.0f       /* 航向误差绝对值超过它就认为出了问题(传感器异常、符号反了、被撞)，不在修正 */
+
 /* ---- 日志开关：1 打开，0 关闭 ---- */
 #define APP_LOG_IMU                 0           /* 每次 IMU 变更都打印四元数和航向 */
 #define APP_LOG_MOTOR_POS           0           /* 每次收到 0x36 应答都打印位置 */

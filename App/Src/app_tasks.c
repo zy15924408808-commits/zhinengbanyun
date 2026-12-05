@@ -9,6 +9,7 @@
 #include "app_status.h"
 #include <stdbool.h>
 #include <string.h>
+#include "heading.h"
 
 typedef struct
 {
@@ -413,6 +414,60 @@ static bool Odom_TestReached(const Odom_t *odom)
     return odom->total_theta_rad >= ODOM_TEST_TARGET_RAD;
 #endif
 }
+/*
+ * 航向保持：根据当前航向算出转向分量，只有取整后的值变了才重新计算并发送四轮转速
+ * 为什么不每个周期都发送：Chassis_SendWheelRpm要逐台发送并等应答，一遍至少44ms
+ * 每个20ms周期都发会吧里程计周期拖慢；而1rpm的分辨率下转向分量大多数周期并不变化
+ * odom：里程计对象（读取当前场地航向），target_rad：目标航向，
+ * turn_rpm：上一次发送出去的转向分量（输入输出：发送成功后更新）
+ * wheel_rpm：四轮目标转速（输入输出：发送成功后更新）
+ * 返回 HAL_OK 表示发送成功，HAL_ERROR 表示计算或发送失败，HAL_TIMEOUT 表示等待电机应答超时
+ *
+*/
+static HAL_StatusTypeDef Chassis_HoldHeading(const Odom_t *odom, float target_rad, int16_t *turn_rpm, int16_t wheel_rpm[4])
+{
+#if HEADING_HOLD_ENABLE
+    static const Heading_Config_t heading_cfg = {
+        HEADING_KP_RPM_PER_DEG * 57.2957795f,  /* 每度换成弧度 */
+        HEADING_MAX_TURN_RPM,
+        HEADING_DEADBAND_DEG * 0.01745329252f,  /* 度换成弧度 */
+        HEADING_ABORT_DEG * 0.01745329252f      /* 度换成弧度 */
+    };
+    int16_t new_turn;
+    int16_t new_rpm[4];
+    HAL_StatusTypeDef status;
+
+    if(!Heading_Calc(&heading_cfg, target_rad, odom->pose.theta_rad, &new_turn))
+    {
+        Log_Printf("Heading error too large or invalid\r\n");
+        return HAL_ERROR;
+    }
+    /* 转向分量没变就什么都不做 */
+    if(new_turn == *turn_rpm)
+    {
+        return HAL_OK;
+    }
+    /* 转向分量叠加到前进、横移分量上，重新算四轮转速 */
+    status = App_Chassis_CalcWheelRpm(ODOM_TEST_CMD_FORWARD, ODOM_TEST_CMD_LEFT, new_turn, new_rpm);
+    if(status != HAL_OK)
+    {
+        return status;
+    }
+    status = Chassis_SendWheelRpm(new_rpm, true);
+    if(status != HAL_OK)
+    {
+        return status;
+    }
+
+    /* 全部发送成功才更新记录，失败时保留旧值，调用者会停车 */
+    *turn_rpm = new_turn;
+    memcpy(wheel_rpm, new_rpm, sizeof(new_rpm));
+    return HAL_OK;
+#else
+    (void)odom; (void)target_rad; (void)turn_rpm; (void)wheel_rpm;
+    return HAL_OK;
+#endif
+}
 /* 把当前位姿和测试结果发布给UI任务，由UI任务画到OLED上 */
 static void Odom_Report(App_OdomTestState_t state, const Odom_t *odom, HAL_StatusTypeDef result, uint32_t cycles, uint32_t overruns)
 {
@@ -449,6 +504,10 @@ void App_ControlTask(void *argument)
     const int16_t zero_rpm[4] = {0, 0, 0, 0};
     /* 保存运动学计算得到的四轮目标转速 */
     int16_t wheel_rpm[4] = {0, 0, 0, 0};
+    /* 当前已经发出去的转向分量，用于判断是否需要重新计算 */
+    int16_t turn_rpm = 0;
+    /* 航向保持的目标航向：发车时的航向，也就是里程计原点的航向 */
+    float target_heading_rad = 0.0f;
     /* 保存上一次读取的四个电机位置 */
     int32_t last_pos[4] = {0, 0, 0, 0};
     /* 里程计对象，保存配置和机器人位姿等信息 */
@@ -503,6 +562,7 @@ void App_ControlTask(void *argument)
     {
         /* 设置里程计初始位姿 */
         Odom_SetPose(&odom, origin, yaw_rad);
+        target_heading_rad = origin.theta_rad;
         /* 计算四个轮子的目标转速 */
         status = App_Chassis_CalcWheelRpm(ODOM_TEST_CMD_FORWARD, ODOM_TEST_CMD_LEFT, ODOM_TEST_CMD_TURN, wheel_rpm);
     }
@@ -535,6 +595,14 @@ void App_ControlTask(void *argument)
         }
         /* 记录更新次数 */
         cycles++;
+        /* 航向保持：前进、横移测试才需要；原地旋转测试本来就在转，不能保持航向 */
+#if ODOM_TEST_MODE != ODOM_TEST_MODE_SPIN
+        status = Chassis_HoldHeading(&odom, target_heading_rad, &turn_rpm, wheel_rpm);
+        if(status != HAL_OK)
+        {
+            break;
+        }
+#endif
         /* 定期打印机器人位姿 */
         if((cycles % ODOM_LOG_EVERY) == 0U)
         {
