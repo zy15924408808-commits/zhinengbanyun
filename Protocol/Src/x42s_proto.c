@@ -45,6 +45,91 @@ uint8_t X42S_BuildReadPosition(uint8_t address, uint8_t out[3])
     return 3U;
 }
 
+bool X42S_AckSet_Init(X42S_AckSet_t *set, const uint8_t address[4], uint8_t function)
+{
+    uint8_t i;
+    uint8_t j;
+
+    if(set == NULL || address == NULL)
+    {
+        return false;
+    }
+
+    for(i = 0U; i < 4U; i++)
+    {
+        if(address[i] == 0U)
+        {
+            return false;
+        }
+
+        for(j = (uint8_t)(i + 1U); j < 4U; j++)
+        {
+            if(address[i] == address[j])
+            {
+                return false;
+            }
+        }
+    }
+
+    for(i = 0U; i < 4U; i++)
+    {
+        set->address[i] = address[i];
+    }
+    set->function = function;
+    set->ok_mask = 0U;
+    set->err_mask = 0U;
+
+    return true;
+}
+
+void X42S_AckSet_Feed(X42S_AckSet_t *set, const X42S_Response_t *response)
+{
+    uint8_t i;
+    uint8_t bit;
+
+    if(set == NULL || response == NULL || response->function != set->function)
+    {
+        return;
+    }
+
+    for(i = 0U; i < 4U; i++)
+    {
+        if(response->address != set->address[i])
+        {
+            continue;
+        }
+
+        bit = (uint8_t)(1U << i);
+
+        /* 第一个应答为准 */
+        if(((set->ok_mask | set->err_mask) & bit) != 0U)
+        {
+            return;
+        }
+
+        if(response->status == X42S_STATUS_OK)
+        {
+            set->ok_mask |= bit;
+        }
+        else
+        {
+            set->err_mask |= bit;
+        }
+        return;
+    }
+}
+
+bool X42S_AckSet_Complete(const X42S_AckSet_t *set)
+{
+    return (set != NULL) && (((set->ok_mask | set->err_mask) & 0x0FU) == 0x0FU);
+}
+
+bool X42S_AckSet_AllOk(const X42S_AckSet_t *set)
+{
+    return (set != NULL) && ((set->ok_mask & 0x0FU) == 0x0FU);
+}
+
+
 void X42S_ParserInit(X42S_Parser_t *parser)
 {
     if(parser == NULL)

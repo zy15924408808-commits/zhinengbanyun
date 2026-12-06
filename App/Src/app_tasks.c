@@ -332,6 +332,86 @@ static HAL_StatusTypeDef Chassis_SendWheelRpm(const int16_t rpm[4], bool stop_on
     return result;
 }
 
+/*
+ * 流水线发送四轮转速：四条命令之间只隔 MOTOR_SEND_GAP_MS，发完以后再一起收四个应答
+ * 和 Chassis_SendWheelRpm 的区别：不再“发一台、等一台应答、再延时 10 ms”，省下的是每台之间的等待
+ * 命令内容和应答格式都和原来一样，没有用新的电机协议功能；仍然检查每台电机的应答
+ * rpm[4]:四台电机的目标转速
+ * 返回 HAL_OK：四台都返回了成功应答；HAL_TIMEOUT：超时没收齐；HAL_ERROR：有电机返回了错误应答或者发送失败
+ * 失败时有些电机可能已经收到了新命令，调用者必须当作故障处理（停车）
+ */
+static HAL_StatusTypeDef Chassis_SendWheelRpmFast(const int16_t rpm[4])
+{
+    X42S_AckSet_t acks;
+    X42S_Response_t response;
+    uint8_t address[4];
+    uint32_t start_tick;
+    uint32_t elapsed;
+    HAL_StatusTypeDef status;
+    uint8_t i;
+
+    for(i = 0U; i < 4U; i++)
+    {
+        address[i] = app_chassis.motor[i]->address;
+    }
+
+    if(!X42S_AckSet_Init(&acks, address, X42S_FUNC_SPEED))
+    {
+        return HAL_ERROR;
+    }
+
+    /* 只清一次队列：之后收到的应答都当作是这一批命令的 */
+    osMessageQueueReset(motor_ack_queue);
+    start_tick = osKernelGetTickCount();
+
+    for(i = 0U; i < 4U; i++)
+    {
+        status = App_Chassis_SetOneWheelRpm(i, rpm[i]);
+        if(status != HAL_OK)
+        {
+            Log_Printf("Motor %u fast send FAIL:%d\r\n", (unsigned int)address[i], (int)status);
+            return status;
+        }
+        osDelay(MOTOR_SEND_GAP_MS);
+    }
+
+    /* 收应答：按地址对号入座，直到四台都回了话或者超时 */
+    while(!X42S_AckSet_Complete(&acks))
+    {
+        elapsed = osKernelGetTickCount() - start_tick;
+        if(elapsed >= MOTOR_ACK_TIMEOUT_MS)
+        {
+            Log_Printf("Motor fast ack timeout ok:0x%02X err:0x%02X\r\n",
+                       (unsigned int)acks.ok_mask, (unsigned int)acks.err_mask);
+            return HAL_TIMEOUT;
+        }
+
+        if(osMessageQueueGet(motor_ack_queue, &response, NULL, MOTOR_ACK_TIMEOUT_MS - elapsed) == osOK)
+        {
+            X42S_AckSet_Feed(&acks, &response);
+        }
+    }
+
+    if(!X42S_AckSet_AllOk(&acks))
+    {
+        Log_Printf("Motor fast ack error ok:0x%02X err:0x%02X\r\n",
+                   (unsigned int)acks.ok_mask, (unsigned int)acks.err_mask);
+        return HAL_ERROR;
+    }
+#if APP_LOG_MOTOR_SEND_TIME
+    Log_Printf("Fast send %lu ms\r\n", (unsigned long)(osKernelGetTickCount() - start_tick));
+#endif
+    return HAL_OK;
+}
+
+/* 发车和航向修正用这个：按 MOTOR_FAST_SEND 选择流水线发送或者逐台发送；停车不用它，停车始终逐台发送 */
+#if MOTOR_FAST_SEND
+#define Chassis_ApplyWheelRpm(rpm)  Chassis_SendWheelRpmFast(rpm)
+#else
+#define Chassis_ApplyWheelRpm(rpm)  Chassis_SendWheelRpm((rpm), true)
+#endif
+
+
 /* 
  * 依次读取四个电机的当前位置，并将读取结果分别保存到pos[0]~pos[3]中
  */
@@ -453,7 +533,7 @@ static HAL_StatusTypeDef Chassis_HoldHeading(const Odom_t *odom, float target_ra
     {
         return status;
     }
-    status = Chassis_SendWheelRpm(new_rpm, true);
+    status = Chassis_ApplyWheelRpm(new_rpm);
     if(status != HAL_OK)
     {
         return status;
@@ -573,7 +653,7 @@ void App_ControlTask(void *argument)
         moving = true;
         Odom_Report(APP_ODOM_TEST_RUN, &odom, HAL_OK, 0U, 0U);
         /* 将四个轮子的目标转速发送给电机 */
-        status = Chassis_SendWheelRpm(wheel_rpm, true);
+        status = Chassis_ApplyWheelRpm(wheel_rpm);
     }
 
     /* 固定周期更新里程计：走够距离、超时或通信失败都会退出 */

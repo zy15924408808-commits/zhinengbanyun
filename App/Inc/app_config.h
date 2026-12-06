@@ -29,6 +29,11 @@
 #define HEADING_DEADBAND_DEG        0.7f        /* 死区：航向误差绝对值小于它时输出0，不能为负：为0表示不要死区 */
 #define HEADING_ABORT_DEG           15.0f       /* 航向误差绝对值超过它就认为出了问题(传感器异常、符号反了、被撞)，不在修正 */
 
+/* ---- 电机发送方式：1 流水线（四条命令间隔 MOTOR_SEND_GAP_MS 后一起收应答），0 逐台发送逐台等 ---- */
+#define MOTOR_FAST_SEND             1
+#define MOTOR_SEND_GAP_MS           2           /* 命令之间的间隔：osDelay(n) 的实际间隔在 n-1 到 n 毫秒之间 */
+#define APP_LOG_MOTOR_SEND_TIME     0           /* 每次流水线发送成功后打印用了多少毫秒（1 ms 分辨率），测完改成 0 */
+
 /* ---- 日志开关：1 打开，0 关闭 ---- */
 #define APP_LOG_IMU                 0           /* 每次 IMU 变更都打印四元数和航向 */
 #define APP_LOG_MOTOR_POS           0           /* 每次收到 0x36 应答都打印位置 */
