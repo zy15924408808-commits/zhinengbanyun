@@ -48,3 +48,4 @@ MDK-ARM/.vscode/*.lock
 # Host unit test binary
 Tests/run_tests.exe
 /.vscode/
+/MDK-ARM/.vscode/
