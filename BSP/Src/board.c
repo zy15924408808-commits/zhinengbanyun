@@ -53,6 +53,7 @@ void Board_Init(void)
     BSP_USART_Init(debug_uart,   &huart5);
     BSP_USART_Init(motor_uart,   &huart4);
     BSP_USART_Init(camera_uart,  &huart1);
+    
     /* 绑定电机串口的接收缓冲区 */
     BSP_USART_SetRxBuffer(motor_uart, motor_rx_buffer, sizeof(motor_rx_buffer));
 
@@ -69,10 +70,7 @@ void Board_Init(void)
     }
 
     /* OLED初始化 */
-    if(BSP_OLED_Init(oled, &hspi1, 
-                     OLED_CS_GPIO_Port, OLED_CS_Pin,
-                     OLED_DC_GPIO_Port, OLED_DC_Pin,
-                     OLED_RST_GPIO_Port, OLED_RST_Pin) == HAL_OK)
+    if(BSP_OLED_Init(oled, &hspi1, OLED_CS_GPIO_Port, OLED_CS_Pin, OLED_DC_GPIO_Port, OLED_DC_Pin, OLED_RST_GPIO_Port, OLED_RST_Pin) == HAL_OK)
     {
         /* OLED初始化成功 */
         printf("OLED init OK\r\n");

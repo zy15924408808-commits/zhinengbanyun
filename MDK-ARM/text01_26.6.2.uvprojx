@@ -1905,6 +1905,11 @@
               <FileType>1</FileType>
               <FilePath>..\Algorithm\Src\odometry.c</FilePath>
             </File>
+            <File>
+              <FileName>heading.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\Algorithm\Src\heading.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>

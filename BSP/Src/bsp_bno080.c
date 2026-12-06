@@ -47,6 +47,7 @@ static bool BNO080_ReceivePacket(BSP_BNO080_t bno)
     /* 先读取4字节SHTP包头 */
     if(HAL_I2C_Master_Receive(bno->hi2c, bno->addr << 1, bno->shtp_header, 4, 500) != HAL_OK)
     {
+        bno->stats.i2c_error_count++;
         return false;
     }
 
@@ -54,6 +55,7 @@ static bool BNO080_ReceivePacket(BSP_BNO080_t bno)
     packet_length = (((uint16_t)bno->shtp_header[1] << 8) | bno->shtp_header[0]) & 0x7FFFU;
     if(packet_length < 4U)
     {
+        bno->stats.empty_count++;
         return false;
     }
 
@@ -73,6 +75,7 @@ static bool BNO080_ReceivePacket(BSP_BNO080_t bno)
         /* 将完整数据读取到 rx_buf中 */
         if(HAL_I2C_Master_Receive(bno->hi2c, bno->addr << 1, rx_buf, request_length, 500) != HAL_OK)
         {
+            bno->stats.i2c_error_count++;
             return false;
         }
 
@@ -202,6 +205,42 @@ static float BNO080_QToFloat(int32_t raw, uint8_t q_point)
     float scale = 1.0f / (float)(1U << q_point);
     return (float)raw * scale;
 }
+/* 取出刚读到的包的SHTP长度（含4字节包头），算法和BNO080_ReceivePacket一致 */
+static uint16_t BNO080_PacketLength(BSP_BNO080_t bno)
+{
+    return (uint16_t)((((uint16_t)bno->shtp_header[1] << 8) | bno->shtp_header[0]) & 0x7FFFU);
+}
+
+/* 更新接收统计：sequence是本次上报里的序号字节(shtp_data[6]) */
+static void BNO080_UpdateStats(BSP_BNO080_t bno, uint8_t sequence)
+{
+    BNO080_Stats_t *stats = &bno->stats;
+    uint16_t length = BNO080_PacketLength(bno);
+
+    /* 序号是8位的，会回绕：先在无符号整数里相减，再取低8位，回绕时也正确。
+     * 序号相同按重复处理，不计缺口（否则0 - 1会得到255）
+    */
+    if(stats->seq_valid != 0U && sequence != stats->last_seq)
+    {
+        stats->seq_gap_count += (uint8_t)(sequence - stats->last_seq - 1U);
+    }
+    stats->last_seq = sequence;
+    stats->seq_valid = 1U;
+
+    if(stats->rx_count == 0U || length < stats->min_length)
+    {
+        stats->min_length = length;
+    }
+    if(length > stats->max_length)
+    {
+        stats->max_length = length;
+    }
+    if(length > stats->min_length)
+    {
+        stats->long_packet_count++;
+    }
+    stats->rx_count++;
+}
 
 /**
  * 解析已经读入shtp_data的传感器上报数据
@@ -247,6 +286,7 @@ static void BNO080_ParseInputReport(BSP_BNO080_t bno)
             bno->quat_k    = BNO080_QToFloat(raw3, BNO080_Q_POINT_ROTATION_VECTOR);
             bno->quat_real = BNO080_QToFloat(raw4, BNO080_Q_POINT_ROTATION_VECTOR);
             bno->quat_accuracy = bno->shtp_data[7] & 0x03U;
+            BNO080_UpdateStats(bno, bno->shtp_data[6]);
             break;
     default:
         break;/* 未知report ID, 忽略 */
@@ -276,6 +316,7 @@ void BSP_BNO080_EnableGyro(BSP_BNO080_t bno, uint16_t interval_ms)
 void BSP_BNO080_INT_Callback(BSP_BNO080_t bno)
 {
     bno->data_ready_flag = 1;
+    bno->stats.int_count++;     /* 中断里唯一的写者，32位对齐访问时原子的，不需要加锁 */
 }
 
 bool BSP_BNO080_DataAvailable(BSP_BNO080_t bno)
@@ -286,15 +327,31 @@ bool BSP_BNO080_DataAvailable(BSP_BNO080_t bno)
     }
 
     bno->data_ready_flag = 0;
-
+    /* 诊断：INT低电平有效，标志是置为的但此刻引脚已经是高电平，说明数据可能已经被读走了 */
+    if(HAL_GPIO_ReadPin(bno->int_port, bno->int_pin) == GPIO_PIN_SET)
+    {
+        bno->stats.spurious_count++;
+    }
+    
     if(!BNO080_ReceivePacket(bno))
     {
+        bno->stats.fail_count++;
         return false;
     }
 
     BNO080_ParseInputReport(bno);
 
     return true;
+}
+
+void BSP_BNO080_GetStats(BSP_BNO080_t bno, BNO080_Stats_t *out)
+{
+    if(bno == NULL || out == NULL)
+    {
+        return;
+    }
+    /* int_count 由中断更新，其余字段只在传感器任务里更新；调用者也应该在传感器任务里读 */
+    *out = bno->stats;
 }
 
 void BSP_BNO080_GetQuaternion(BSP_BNO080_t bno, float *i, float *j, float *k, float *real)
