@@ -1,6 +1,5 @@
 #include "board.h"
 
-/* 当前文件内部使用的电机初始化函数 */
 static void Board_X42S_init(void);
 
 /* LED对象 */
@@ -39,6 +38,7 @@ BSP_X42S_t motor2 = &board_motor2;
 BSP_X42S_t motor3 = &board_motor3;
 BSP_X42S_t motor4 = &board_motor4;
 
+/* 开启电机供电，初始化板载设备，并为四个底盘电机配置串口和地址 */
 void Board_Init(void)
 {
     /* 开启电机供电 */
@@ -60,74 +60,39 @@ void Board_Init(void)
     /* IMU初始化 */
     if(BSP_BNO080_Init(imu, &hi2c2, 0x4B, GPIOB, GPIO_PIN_0, GPIOA, GPIO_PIN_4))
     {
-        /* BNO080初始化成功 */
         printf("IMU init OK\n");
     }
     else
     {
-        /* BNO080初始化失败 */
         printf("IMU init FAIL\n");
     }
 
     /* OLED初始化 */
     if(BSP_OLED_Init(oled, &hspi1, OLED_CS_GPIO_Port, OLED_CS_Pin, OLED_DC_GPIO_Port, OLED_DC_Pin, OLED_RST_GPIO_Port, OLED_RST_Pin) == HAL_OK)
     {
-        /* OLED初始化成功 */
         printf("OLED init OK\r\n");
     }
     else
     {
-        /* OLED初始化失败 */
         printf("OLED init FAIL\r\n");
     }
 
     /*四个电机初始化*/
     Board_X42S_init();
-
 }
+/* 将单台X42S电机对象绑定到底盘串口和指定地址，并打印绑定结果 */
+static void Board_InitMotor(BSP_X42S_t motor, uint8_t address)
+{
+    HAL_StatusTypeDef status = BSP_X42S_Init(motor, motor_uart, address);
 
+    printf("X42S motor%u init %s\r\n", (unsigned int)address, (status == HAL_OK) ? "OK" : "FAIL");
+}
+/* 按左前、右前、左后、右后的轮位顺序，依次配置四台 X42S 电机 */
 static void Board_X42S_init(void)
 {
-    /* 左前轮：地址1 */
-    if(BSP_X42S_Init(motor1, motor_uart, 1U) == HAL_OK)
-    {
-        /* 电机对象和串口、地址绑定成功 */
-        printf("X42S motor1 init OK\r\n");
-    }
-    else
-    {
-        /* 电机对象和串口、地址绑定失败 */
-        printf("X42S motor1 init FAIL\r\n");
-    }
-
-    /* 右前轮：地址2 */
-    if(BSP_X42S_Init(motor2, motor_uart, 2U) == HAL_OK)
-    {
-        printf("X42S motor2 init OK\r\n");
-    }
-    else
-    {
-        printf("X42S motor2 init FAIL\r\n");
-    }
-
-    /* 左后轮：地址3 */
-    if(BSP_X42S_Init(motor3, motor_uart, 3U) == HAL_OK)
-    {
-        printf("X42S motor3 init OK\r\n");
-    }
-    else
-    {
-        printf("X42S motor3 init FAIL\r\n");
-    }
-
-    /* 右后轮：地址4 */
-    if(BSP_X42S_Init(motor4, motor_uart, 4U) == HAL_OK)
-    {
-        printf("X42S motor4 init OK\r\n");
-    }
-    else
-    {
-        printf("X42S motor4 init FAIL\r\n");
-    }
+    Board_InitMotor(motor1, 1U);    /* 左前轮 */
+    Board_InitMotor(motor2, 2U);    /* 右前轮 */
+    Board_InitMotor(motor3, 3U);    /* 左后轮 */
+    Board_InitMotor(motor4, 4U);    /* 右后轮 */
 }
 
