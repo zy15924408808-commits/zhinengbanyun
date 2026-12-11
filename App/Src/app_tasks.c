@@ -602,8 +602,14 @@ void App_ControlTask(void *argument)
     uint32_t cycles = 0U;
     /* 周期执行超时次数 */
     uint32_t overruns = 0U;
-    /* 保存函数执行状态 */
+    /* 保存初始化和运动阶段的执行结果 */
     HAL_StatusTypeDef status = HAL_OK;
+    /* 保存四轮零速命令的发送与应答结果 */
+    HAL_StatusTypeDef stop_status;
+    /* 保存四轮失能命令的发送与应答结果 */
+    HAL_StatusTypeDef disable_status;
+    /* 保存最终报告使用的综合结果 */
+    HAL_StatusTypeDef final_status;
     /* 标记是否已经开始运动 */
     bool moving = false;
 
@@ -703,22 +709,37 @@ void App_ControlTask(void *argument)
     }
 
     /* 不论成功失败都停车：每台都尝试，不因单台失败中断 */
-    (void)Chassis_SendWheelRpm(zero_rpm, false);
+    stop_status = Chassis_SendWheelRpm(zero_rpm, false);
 
     if(moving)
     {
-        /* 停稳后再更新一次，把刹车滑行的距离也算进去 */
+        /* 等待后尝试记录最终位姿；固定延时不代表已经确认停稳 */
         osDelay(200);
         if(Chassis_OdomStep(&odom, last_pos) == HAL_OK)
         {
             Odom_LogPose("final", &odom);
         }
     }
+    /* 尝试让四台电机失能，并保存发送与应答结果 */
+    disable_status = Motor_SetEnableAll(0U);
 
-    Log_Printf("Odom test result:%d cycles:%lu overruns:%lu\r\n",
-               (int)status, (unsigned long)cycles, (unsigned long)overruns);
-    Odom_Report(APP_ODOM_TEST_DONE, &odom, status, cycles, overruns);
-    (void)Motor_SetEnableAll(0U);
+    /* 按初始化与运动、零速命令、失能命令的顺序保留首个失败 */
+    final_status = status;
+    if(final_status == HAL_OK)
+    {
+        final_status = stop_status;
+    }
+    if(final_status == HAL_OK)
+    {
+        final_status = disable_status;
+    }
+
+    /* 分别记录各阶段结果，避免综合结果掩盖后续异常 */
+    Log_Printf("Odom phases run:%d stop:%d disable:%d\r\n", (int)status, (int)stop_status, (int)disable_status);
+    Log_Printf("Odom test result:%d cycles:%lu overruns:%lu\r\n", (int)final_status, (unsigned long)cycles, (unsigned long)overruns);
+
+    /* 完成零速和失能命令处理后，再发布最终结果 */
+    Odom_Report(APP_ODOM_TEST_DONE, &odom, final_status, cycles, overruns);
 
     for(;;)
     {
