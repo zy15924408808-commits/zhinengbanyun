@@ -19,7 +19,7 @@ typedef struct
 
 static osMessageQueueId_t motor_rx_queue;
 static osMessageQueueId_t motor_ack_queue;          /* 保存电机应答消息的队列 */
-static volatile uint32_t motor_rx_drop_count = 0U;
+static volatile uint32_t motor_rx_drop_count = 0U;  /* 接收回调累计丢弃的数据块数量 */
 static osThreadId_t MotorRxTaskHandle;
 static const osThreadAttr_t MotorRxTask_attributes = {
   .name = "MotorRxTask",
@@ -29,6 +29,7 @@ static const osThreadAttr_t MotorRxTask_attributes = {
 static void MotorUartRxCallback(uint8_t *data, uint16_t len);
 static void StartMotorRxTask(void *argument);
 
+/* 初始化日志和电机接收队列，注册串口接收回调，并创建电机接收任务 */
 void App_RTOS_Init(void)
 {
     if(!Log_Init())
@@ -64,6 +65,7 @@ void App_RTOS_Init(void)
     }
 }
 
+/* 电机接收任务，启动电机串口DMA接收，逐字节解析原始数据块，并将完整应答送入应答队列 */
 static void StartMotorRxTask(void *argument)
 {
     /* 接收从原始数据队列取出的数据 */
@@ -136,6 +138,7 @@ static void StartMotorRxTask(void *argument)
     }
 }
 
+/* 电机串口接收回调函数，在串口接收缓冲区复用前，将本批有效字节复制到原始数据队列，供接收任务解析。 */
 static void MotorUartRxCallback(uint8_t *data, uint16_t len)
 {
   MotorRxChunk_t message = {0};
@@ -156,7 +159,17 @@ static void MotorUartRxCallback(uint8_t *data, uint16_t len)
 
 }
 
-/* 等待指定地址、功能码的应答，收到后把完整内容写入 out：超时单位为内核 tick */
+/**
+ * @brief 等待指定电机和功能码的应答
+ * @param address       电机通信地址
+ * @param function      目标应答功能码
+ * @param timeout_ticks 等待超时时间，单位为内核节拍
+ * @param out           接收匹配的完整应答
+ * @return HAL_OK       应答成功
+ *         HAL_ERROR    参数、队列操作或电机应答异常
+ *         HAL_TIMEOUT  等待应答超时
+ * @note 不匹配的消息会被丢弃，且不会重新计算超时期限
+ */
 static HAL_StatusTypeDef Motor_WaitResponse(uint8_t address, uint8_t function, uint32_t timeout_ticks, X42S_Response_t *out)
 {
     X42S_Response_t response;
@@ -167,20 +180,25 @@ static HAL_StatusTypeDef Motor_WaitResponse(uint8_t address, uint8_t function, u
     {
         return HAL_ERROR;
     }
+    /* 记录本次应答的起始时刻 */
     start_tick = osKernelGetTickCount();
+
     for(;;)
     {
+        /* 只等待剩余时间，避免无关应答反复延长超时期限 */
         elapsed = osKernelGetTickCount() - start_tick;
         if(elapsed >= timeout_ticks)
         {
             return HAL_TIMEOUT;
         }
+
         queue_status = osMessageQueueGet(motor_ack_queue, &response, NULL, timeout_ticks - elapsed);
+
         if(queue_status != osOK)
         {
             return (queue_status == osErrorTimeout) ? HAL_TIMEOUT : HAL_ERROR;
         }
-        /* 不是正在等待的应答，继续等待 */
+
         if(response.address != address || response.function != function)
         {
             continue;
@@ -191,7 +209,7 @@ static HAL_StatusTypeDef Motor_WaitResponse(uint8_t address, uint8_t function, u
     }
 }
 
-/* 等待控制命令（F3/F6）确认应答 */
+/* 等待电机控制命令（F3/F6）的确认应答，仅返回执行状态，不向调用者提供完整应答数据 */
 static HAL_StatusTypeDef Motor_WaitAck(uint8_t address, uint8_t function, uint32_t timeout_ticks)
 {
     X42S_Response_t response;
@@ -199,7 +217,14 @@ static HAL_StatusTypeDef Motor_WaitAck(uint8_t address, uint8_t function, uint32
     return Motor_WaitResponse(address, function, timeout_ticks, &response);
 }
 
-/* 读取一台电机的实时位置：发送请求并等待应答，单位为编码器计数（65536 = 一圈） */
+/**
+ * @brief 读取单台电机的实时编码器位置
+ * @param motor         电机对象
+ * @param timeout_ticks 等待应答的超时时间，单位为内核节拍
+ * @param position      输出编码器累计计数，65536 个计数对应一圈
+ * @return HAL 状态码，HAL_OK 表示读取成功
+ * @note 读取失败时不修改 position 指向的内容
+ */
 static HAL_StatusTypeDef Motor_ReadPosition(BSP_X42S_t motor, uint32_t timeout_ticks, int32_t *position)
 {
     X42S_Response_t response;
@@ -210,7 +235,9 @@ static HAL_StatusTypeDef Motor_ReadPosition(BSP_X42S_t motor, uint32_t timeout_t
         return HAL_ERROR;
     }
 
+    /* 清除队列中残留的应答，不能排除仍在传输中的旧应答 */
     osMessageQueueReset(motor_ack_queue);
+    /* 发出请求 */
     status = BSP_X42S_RequestPosition(motor);
     if(status != HAL_OK)
     {
@@ -254,80 +281,88 @@ static HAL_StatusTypeDef Motor_ReadPosition(BSP_X42S_t motor, uint32_t timeout_t
 #define ODOM_TEST_TARGET_RAD    6.2831853f  /* 原地旋转转到这个角度就停：360° */
 #define RAD_TO_DECIDEG          572.957795f /* 弧度换算成0.1度 */
 
-/* 
- * 依次控制四台X42S电机使能或送轴，并且每控制一台电机，都要等待该电机返回应答，确认操作是否成功
+/**
+ * @brief 依次控制四台底盘电机使能或失能
+ * @param enable 1 表示使能，0 表示失能
+ * @return 全部成功返回 HAL_OK，否则返回首次失败的状态码
+ * @note 单台电机操作失败时仍继续尝试剩余电机
  */
 static HAL_StatusTypeDef Motor_SetEnableAll(uint8_t enable)
 {
-    /* 用于保存整个函数最终的执行结果 */
     HAL_StatusTypeDef result = HAL_OK;
-    /* 用于保存当前正在操作的那一台电机的执行结果 */
     HAL_StatusTypeDef status;
+    BSP_X42S_t motor;
     uint8_t i;
 
     for(i = 0U; i < 4U; i++)
     {
-        /* 清空应答队列 */
+        motor = app_chassis.motor[i];
+
+        /* 清除旧应答，发送当前电机的使能或失能命令 */
         osMessageQueueReset(motor_ack_queue);
-        /* 发送电机使能指令 */
-        status = BSP_X42S_Enable(app_chassis.motor[i], enable);
-        /* 等待电机应答 */
+        status = BSP_X42S_Enable(motor, enable);
+
         if(status == HAL_OK)
         {
-            status = Motor_WaitAck(app_chassis.motor[i]->address, X42S_FUNC_ENABLE, MOTOR_ACK_TIMEOUT_MS);
+            status = Motor_WaitAck(motor->address, X42S_FUNC_ENABLE, MOTOR_ACK_TIMEOUT_MS);
         }
-        /* 没收到应答 */
+        /* 记录所有失败，保留首次错误作为整体结果 */
         if(status != HAL_OK)
         {
-            Log_Printf("Motor %u %s FAIL:%d\r\n", (unsigned int)app_chassis.motor[i]->address,
+            Log_Printf("Motor %u %s FAIL:%d\r\n", (unsigned int)motor->address,
                       (enable != 0U) ? "enable" : "disable", (int)status);
-            /* 只记录第一次出现的错误 */
+
             if(result == HAL_OK)
             {
                 result = status;
             }
         }
-        osDelay(10);
+        osDelay(10U);
     }
     return result;
 }
 
-/* 
- * 依次给四台麦克纳姆轮电机发送目标转速，并等待每台电机返回速度指令应答。如果发生错误，根据stop_on_error决定是否继续发送剩余电机的指令
- * rpm[4]:四台电机的目标转速,stop_on_error:发送错误后是否停止,stop_on_error这个的目的是停车时即使某一台电机发送停车指令失败，也要继续尝试给其他三台电机发送停车指令，尽可能让整个底盘停下来。
+/**
+ * @brief 逐台发送四轮目标转速，并等待每台电机的确认应答
+ * @param rpm           四轮目标转速，单位为 rpm
+ * @param stop_on_error true 表示首次失败后退出循环，false 表示继续尝试剩余电机
+ * @return 全部成功返回 HAL_OK，否则返回首次失败的状态码
+ * @note 发送零速停车命令时必须使用false，避免单台失败影响其他电机停车
  */
 static HAL_StatusTypeDef Chassis_SendWheelRpm(const int16_t rpm[4], bool stop_on_error)
 {
-    /* 保存整个函数最终的执行结果 */
     HAL_StatusTypeDef result = HAL_OK;
-    /* 保存当前这台电机的执行结果 */
     HAL_StatusTypeDef status;
+    BSP_X42S_t motor;
     uint8_t i;
 
     for(i = 0U; i < 4U; i++)
     {
-        /* 清空电机应答队列中尚未读取的消息 */
+        motor = app_chassis.motor[i];
+
+        /* 清除旧应答，发送当前车轮的目标转速 */
         osMessageQueueReset(motor_ack_queue);
-        /* 发送当前电机的目标转速 */
         status = App_Chassis_SetOneWheelRpm(i, rpm[i]);
-        /* 等待电机返回速度应答 */
+
         if(status == HAL_OK)
         {
-            status = Motor_WaitAck(app_chassis.motor[i]->address, X42S_FUNC_SPEED, MOTOR_ACK_TIMEOUT_MS);
+            status = Motor_WaitAck(motor->address, X42S_FUNC_SPEED, MOTOR_ACK_TIMEOUT_MS);
         }
+        /* 记录所有失败，保留首次错误作为整体结果 */
         if(status != HAL_OK)
         {
-            Log_Printf("Motor %u speed FAIL:%d\r\n", (unsigned int)app_chassis.motor[i]->address, (int)status);
+            Log_Printf("Motor %u speed FAIL:%d\r\n", (unsigned int)motor->address, (int)status);
             if(result == HAL_OK)
             {
                 result = status;
             }
+            /* 停车时不提前退出，继续尝试剩余电机 */
             if(stop_on_error)
             {
                 break;
             }
         }
-        osDelay(10);
+        osDelay(10U);
     }
     return result;
 }

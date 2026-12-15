@@ -30,13 +30,11 @@ HAL_StatusTypeDef BSP_X42S_Init(BSP_X42S_t motor, BSP_USART_t usart, uint8_t add
     {
         return HAL_ERROR;
     }
-
     /* 串口必须已经初始化 */
     if(usart->huart == NULL || BSP_USART_IsInitialized(usart) == 0U)
     {
         return HAL_ERROR;
     }
-
     /* 单电机对象不使用广播地址 */
     if(address == 0U)
     {

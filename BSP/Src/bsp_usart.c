@@ -66,7 +66,7 @@ int fputc(int ch, FILE *f)
     BSP_USART_SendByte(debug_uart, (uint8_t)ch);
     return ch;
 }
-/* DMA中断接收 */
+/* 启动UART的DMA+IDLE接收函数，并关闭DMA半传输的中断 */
 HAL_StatusTypeDef BSP_USART_StartReceiveToIdle(BSP_USART_t usart)
 {
     HAL_StatusTypeDef status;
@@ -76,13 +76,11 @@ HAL_StatusTypeDef BSP_USART_StartReceiveToIdle(BSP_USART_t usart)
     {
         return HAL_ERROR;
     }
-
     /* 检测DMA配置 */
     if(usart->huart == NULL || usart->huart->hdmarx == NULL)
     {
         return HAL_ERROR;
     }
-
     /* 检测有效接收缓冲区 */
     if(usart->rx_buffer == NULL || usart->rx_buffer_size == 0U)
     {
@@ -98,7 +96,7 @@ HAL_StatusTypeDef BSP_USART_StartReceiveToIdle(BSP_USART_t usart)
     }
     return status;
 }
-/* 在接收空闲或缓冲区收满时调用 */
+/* UART接收事件回调，在串口空闲或缓冲区收满时交数据，并重新启动DMA接收 */
 void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size)
 {
     BSP_USART_t usart = motor_uart;
@@ -107,19 +105,17 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t size)
     {
         return;
     }
-
     /* 半传输事件不结束本次接收 */
     if(HAL_UARTEx_GetRxEventType(huart) == HAL_UART_RXEVENT_HT)
     {
         return;
     }
-
     if(usart->rx_buffer == NULL || size == 0U || size > usart->rx_buffer_size)
     {
         return;
     }
 
-    /* 先交接数据，再允许 DMA 重用缓冲区 */
+    /* 先交接数据，再允许DMA重用缓冲区 */
     if(usart->rx_callback != NULL)
     {
         usart->rx_callback(usart->rx_buffer, size);

@@ -45,6 +45,14 @@ uint8_t X42S_BuildReadPosition(uint8_t address, uint8_t out[3])
     return 3U;
 }
 
+/**
+ * @brief 初始化四电机应答收集器
+ * @param set      待初始化的应答收集器
+ * @param address  四台电机的通信地址
+ * @param function 本批命令等待的应答功能码
+ * @return true 初始化成功，false 参数或电机地址无效
+ * @note 初始化失败时，保持收集器原有内容不变
+ */
 bool X42S_AckSet_Init(X42S_AckSet_t *set, const uint8_t address[4], uint8_t function)
 {
     uint8_t i;
@@ -55,13 +63,15 @@ bool X42S_AckSet_Init(X42S_AckSet_t *set, const uint8_t address[4], uint8_t func
         return false;
     }
 
+    /* 先检查全部地址，避免初始化失败时部分数据已被修改 */
     for(i = 0U; i < 4U; i++)
     {
+        /* 单台电机不使用广播地址 */
         if(address[i] == 0U)
         {
             return false;
         }
-
+        /* 仅与后续地址比较，避免自身比较和重复比较 */
         for(j = (uint8_t)(i + 1U); j < 4U; j++)
         {
             if(address[i] == address[j])
@@ -71,27 +81,37 @@ bool X42S_AckSet_Init(X42S_AckSet_t *set, const uint8_t address[4], uint8_t func
         }
     }
 
+    /* 复制电机地址，使收集器不依赖外部数组 */
     for(i = 0U; i < 4U; i++)
     {
         set->address[i] = address[i];
     }
+
+    /* 设置目标功能码，清空新一批命令的应答记录 */
     set->function = function;
     set->ok_mask = 0U;
     set->err_mask = 0U;
 
     return true;
 }
-
+/**
+ * @brief 处理单条电机应答，更新应答收集器的状态
+ * @param set       应答收集器
+ * @param response  当前收到的完整电机应答
+ * @note 忽略地址或功能码不匹配的应答，每台电机仅记录首次应答
+ */
 void X42S_AckSet_Feed(X42S_AckSet_t *set, const X42S_Response_t *response)
 {
     uint8_t i;
     uint8_t bit;
 
+    /* 检查指针有效性及应答功能码 */
     if(set == NULL || response == NULL || response->function != set->function)
     {
         return;
     }
 
+    /* 根据通信地址查找对应的电机下标 */
     for(i = 0U; i < 4U; i++)
     {
         if(response->address != set->address[i])
@@ -99,14 +119,16 @@ void X42S_AckSet_Feed(X42S_AckSet_t *set, const X42S_Response_t *response)
             continue;
         }
 
+        /* 根据电机下标生成对应的位掩码 */
         bit = (uint8_t)(1U << i);
 
-        /* 第一个应答为准 */
+        /* 忽略重复应答，避免同一台电机出现成功与失败状态冲突 */
         if(((set->ok_mask | set->err_mask) & bit) != 0U)
         {
             return;
         }
 
+        /* 根据应答状态更新成功或失败记录 */
         if(response->status == X42S_STATUS_OK)
         {
             set->ok_mask |= bit;
@@ -115,15 +137,18 @@ void X42S_AckSet_Feed(X42S_AckSet_t *set, const X42S_Response_t *response)
         {
             set->err_mask |= bit;
         }
+        /* 电机地址唯一，匹配成功后无需继续查找 */
         return;
     }
 }
 
+/* 判断四台电机是否均已应答，不区分应答成功或失败 */
 bool X42S_AckSet_Complete(const X42S_AckSet_t *set)
 {
     return (set != NULL) && (((set->ok_mask | set->err_mask) & 0x0FU) == 0x0FU);
 }
 
+/* 判断四台电机是否均已返回成功应答 */
 bool X42S_AckSet_AllOk(const X42S_AckSet_t *set)
 {
     return (set != NULL) && ((set->ok_mask & 0x0FU) == 0x0FU);
@@ -170,7 +195,6 @@ bool X42S_ParseByte(X42S_Parser_t *parser, uint8_t byte, X42S_Response_t *respon
     {
         return false;
     }
-
     /* 理论上不会发生：防止极端情况下越界写 */
     if(parser->used >= X42S_FRAME_MAX)
     {
