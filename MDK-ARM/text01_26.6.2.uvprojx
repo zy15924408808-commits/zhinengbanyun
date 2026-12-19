@@ -1875,6 +1875,11 @@
               <FileType>1</FileType>
               <FilePath>..\App\Src\app_ui.c</FilePath>
             </File>
+            <File>
+              <FileName>app_motor.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>..\App\Src\app_motor.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
