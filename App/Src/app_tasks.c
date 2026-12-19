@@ -1,4 +1,5 @@
 #include "app_tasks.h"
+#include "app_motor.h"
 #include "board.h"
 #include "cmsis_os.h"
 #include "log.h"
@@ -7,254 +8,27 @@
 #include "app_imu.h"
 #include "odometry.h"
 #include "app_status.h"
+#include "heading.h"
 #include <stdbool.h>
 #include <string.h>
-#include "heading.h"
 
-typedef struct
-{
-  uint16_t len;
-  uint8_t data[64];
-}MotorRxChunk_t;
-
-static osMessageQueueId_t motor_rx_queue;
-static osMessageQueueId_t motor_ack_queue;          /* 保存电机应答消息的队列 */
-static volatile uint32_t motor_rx_drop_count = 0U;  /* 接收回调累计丢弃的数据块数量 */
-static osThreadId_t MotorRxTaskHandle;
-static const osThreadAttr_t MotorRxTask_attributes = {
-  .name = "MotorRxTask",
-  .stack_size = 256 * 4,
-  .priority = (osPriority_t) osPriorityNormal,
-};
-static void MotorUartRxCallback(uint8_t *data, uint16_t len);
-static void StartMotorRxTask(void *argument);
-
-/* 初始化日志和电机接收队列，注册串口接收回调，并创建电机接收任务 */
-void App_RTOS_Init(void)
+/* 初始化应用层所需的公共服务及各功能模块 */
+void App_Init(void)
 {
     if(!Log_Init())
     {
         Error_Handler();
         return;
     }
-    /* 创建存放原始电机数据块队列 */
-    motor_rx_queue = osMessageQueueNew(8U, sizeof(MotorRxChunk_t), NULL);
 
-    if (motor_rx_queue == NULL)
+    if(!App_Motor_Init())
     {
         Error_Handler();
         return;
     }
-
-    /* 创建电机应答数据队列 */
-    motor_ack_queue = osMessageQueueNew(8U, sizeof(X42S_Response_t), NULL);
-    if(motor_ack_queue == NULL)
-    {
-        Error_Handler();
-        return;
-    }
-    /* 注册接收回调函数 */
-    BSP_USART_SetRxCallback(motor_uart, MotorUartRxCallback);
-    /* 创建电机接收任务 */
-    MotorRxTaskHandle = osThreadNew(StartMotorRxTask, NULL, &MotorRxTask_attributes);
-
-    if (MotorRxTaskHandle == NULL)
-    {
-        Error_Handler();
-        return;
-    }
-}
-
-/* 电机接收任务，启动电机串口DMA接收，逐字节解析原始数据块，并将完整应答送入应答队列 */
-static void StartMotorRxTask(void *argument)
-{
-    /* 接收从原始数据队列取出的数据 */
-    MotorRxChunk_t message;
-    HAL_StatusTypeDef status;
-    uint16_t i;
-
-    X42S_Parser_t parser;
-    X42S_Response_t response;
-
-    X42S_ParserInit(&parser);
-    /* 任务运行后再启动 DMA，确保调度器和队列已经运行 */
-    status = BSP_USART_StartReceiveToIdle(motor_uart);
-    /* 电机串口的DMA接收启动*/
-    Log_Printf("Motor RX DMA start:%d\r\n", (int)status);
-
-    for (;;)
-    {
-        if (osMessageQueueGet(motor_rx_queue,&message,NULL,osKernelGetTickFreq()) == osOK)
-        {
-          for (i = 0U; i < message.len; i++)
-          {
-            if (X42S_ParseByte(&parser,message.data[i],&response))
-            {
-                /* 将电机的应答消息放到motor_ack_queue队列 */
-                if(osMessageQueuePut(motor_ack_queue, &response, 0U, 0U) != osOK)
-                {
-                    /* 队列满，解析好的回复放不进队列 */
-                    Log_Printf("Motor ACK queue put FAIL\r\n");
-                }
-                if(response.function == X42S_FUNC_READ_POS)
-                {
-#if APP_LOG_MOTOR_POS
-                    /* 收到0x36读位置的回复。addr是电机地址(1,2,3,4)，pos 是累计位置，65536 为一圈 */
-                    Log_Printf("Motor POS addr:%u pos:%ld\r\n", (unsigned int)response.address,(long)response.position);
-#endif
-                }
-                else
-                {
-                    /* 收到使能（F3）或调速（F6）命令的确认 */
-                    Log_Printf("Motor ACK addr:%u function:0x%02X status:0x%02X\r\n",
-                        (unsigned int)response.address,
-                        (unsigned int)response.function,
-                        (unsigned int)response.status); 
-                }
-            }
-          }
-        }
-        else
-        {
-            /* 1 秒内没收到任何数据时打印的诊断信息，不是错误。
-             * state 0x22 表示串口正在接收；
-             * remaining:64 表示 DMA 缓冲区里还剩 64 字节没用，也就是没收到东西；
-             * error 是串口错误码，全 0 表示正常 
-            */
-            Log_Printf("RX state:0x%02X remaining:%lu error:0x%08lX\r\n",
-                   (unsigned int)motor_uart->huart->RxState,
-                   (unsigned long)__HAL_DMA_GET_COUNTER(
-                       motor_uart->huart->hdmarx),
-                   (unsigned long)HAL_UART_GetError(
-                       motor_uart->huart));
-            /* 和上一条一起打印。
-             * restart 是重新启动 DMA 接收的返回值；
-             * dropped 是累计丢掉的数据包数，一直是 0 才正常 
-            */
-            Log_Printf("RX restart:%d dropped:%lu\r\n",
-                   (int)motor_uart->rx_restart_status,
-                   (unsigned long)motor_rx_drop_count);
-        }
-    }
-}
-
-/* 电机串口接收回调函数，在串口接收缓冲区复用前，将本批有效字节复制到原始数据队列，供接收任务解析。 */
-static void MotorUartRxCallback(uint8_t *data, uint16_t len)
-{
-  MotorRxChunk_t message = {0};
-
-  if(data == NULL || len == 0U || len > sizeof(message.data) || motor_rx_queue == NULL)
-  {
-    motor_rx_drop_count++;
-    return;
-  }
-
-  message.len = len;
-  memcpy(message.data, data, len);
-
-  if(osMessageQueuePut(motor_rx_queue, &message, 0U, 0U) != osOK)
-  {
-    motor_rx_drop_count++;
-  }
-
-}
-
-/**
- * @brief 等待指定电机和功能码的应答
- * @param address       电机通信地址
- * @param function      目标应答功能码
- * @param timeout_ticks 等待超时时间，单位为内核节拍
- * @param out           接收匹配的完整应答
- * @return HAL_OK       应答成功
- *         HAL_ERROR    参数、队列操作或电机应答异常
- *         HAL_TIMEOUT  等待应答超时
- * @note 不匹配的消息会被丢弃，且不会重新计算超时期限
- */
-static HAL_StatusTypeDef Motor_WaitResponse(uint8_t address, uint8_t function, uint32_t timeout_ticks, X42S_Response_t *out)
-{
-    X42S_Response_t response;
-    osStatus_t queue_status;
-    uint32_t start_tick;
-    uint32_t elapsed;
-    if(motor_ack_queue == NULL || address == 0U || timeout_ticks == 0u || out == NULL)
-    {
-        return HAL_ERROR;
-    }
-    /* 记录本次应答的起始时刻 */
-    start_tick = osKernelGetTickCount();
-
-    for(;;)
-    {
-        /* 只等待剩余时间，避免无关应答反复延长超时期限 */
-        elapsed = osKernelGetTickCount() - start_tick;
-        if(elapsed >= timeout_ticks)
-        {
-            return HAL_TIMEOUT;
-        }
-
-        queue_status = osMessageQueueGet(motor_ack_queue, &response, NULL, timeout_ticks - elapsed);
-
-        if(queue_status != osOK)
-        {
-            return (queue_status == osErrorTimeout) ? HAL_TIMEOUT : HAL_ERROR;
-        }
-
-        if(response.address != address || response.function != function)
-        {
-            continue;
-        }
-
-        *out = response;
-        return (response.status == X42S_STATUS_OK) ? HAL_OK : HAL_ERROR;
-    }
-}
-
-/* 等待电机控制命令（F3/F6）的确认应答，仅返回执行状态，不向调用者提供完整应答数据 */
-static HAL_StatusTypeDef Motor_WaitAck(uint8_t address, uint8_t function, uint32_t timeout_ticks)
-{
-    X42S_Response_t response;
-
-    return Motor_WaitResponse(address, function, timeout_ticks, &response);
-}
-
-/**
- * @brief 读取单台电机的实时编码器位置
- * @param motor         电机对象
- * @param timeout_ticks 等待应答的超时时间，单位为内核节拍
- * @param position      输出编码器累计计数，65536 个计数对应一圈
- * @return HAL 状态码，HAL_OK 表示读取成功
- * @note 读取失败时不修改 position 指向的内容
- */
-static HAL_StatusTypeDef Motor_ReadPosition(BSP_X42S_t motor, uint32_t timeout_ticks, int32_t *position)
-{
-    X42S_Response_t response;
-    HAL_StatusTypeDef status;
-
-    if(motor == NULL || position == NULL)
-    {
-        return HAL_ERROR;
-    }
-
-    /* 清除队列中残留的应答，不能排除仍在传输中的旧应答 */
-    osMessageQueueReset(motor_ack_queue);
-    /* 发出请求 */
-    status = BSP_X42S_RequestPosition(motor);
-    if(status != HAL_OK)
-    {
-        return status;
-    }
-
-    status = Motor_WaitResponse(motor->address, X42S_FUNC_READ_POS, timeout_ticks, &response);
-    if(status == HAL_OK)
-    {
-        *position = response.position;
-    }
-
-    return status;
 }
 
 /* ---- 直线里程计测试参数 ---- */
-#define MOTOR_ACK_TIMEOUT_MS    200U        /* 等待单条电机应答的上限 */
 #define IMU_MAX_AGE_MS          100U        /* IMU 航向超过这个时间没更新就认为失效 */
 
 #define ODOM_PERIOD_MS          20U         /* 里程计更新周期 */
@@ -281,194 +55,6 @@ static HAL_StatusTypeDef Motor_ReadPosition(BSP_X42S_t motor, uint32_t timeout_t
 #define ODOM_TEST_TARGET_RAD    6.2831853f  /* 原地旋转转到这个角度就停：360° */
 #define RAD_TO_DECIDEG          572.957795f /* 弧度换算成0.1度 */
 
-/**
- * @brief 依次控制四台底盘电机使能或失能
- * @param enable 1 表示使能，0 表示失能
- * @return 全部成功返回 HAL_OK，否则返回首次失败的状态码
- * @note 单台电机操作失败时仍继续尝试剩余电机
- */
-static HAL_StatusTypeDef Motor_SetEnableAll(uint8_t enable)
-{
-    HAL_StatusTypeDef result = HAL_OK;
-    HAL_StatusTypeDef status;
-    BSP_X42S_t motor;
-    uint8_t i;
-
-    for(i = 0U; i < 4U; i++)
-    {
-        motor = app_chassis.motor[i];
-
-        /* 清除旧应答，发送当前电机的使能或失能命令 */
-        osMessageQueueReset(motor_ack_queue);
-        status = BSP_X42S_Enable(motor, enable);
-
-        if(status == HAL_OK)
-        {
-            status = Motor_WaitAck(motor->address, X42S_FUNC_ENABLE, MOTOR_ACK_TIMEOUT_MS);
-        }
-        /* 记录所有失败，保留首次错误作为整体结果 */
-        if(status != HAL_OK)
-        {
-            Log_Printf("Motor %u %s FAIL:%d\r\n", (unsigned int)motor->address,
-                      (enable != 0U) ? "enable" : "disable", (int)status);
-
-            if(result == HAL_OK)
-            {
-                result = status;
-            }
-        }
-        osDelay(10U);
-    }
-    return result;
-}
-
-/**
- * @brief 逐台发送四轮目标转速，并等待每台电机的确认应答
- * @param rpm           四轮目标转速，单位为 rpm
- * @param stop_on_error true 表示首次失败后退出循环，false 表示继续尝试剩余电机
- * @return 全部成功返回 HAL_OK，否则返回首次失败的状态码
- * @note 发送零速停车命令时必须使用false，避免单台失败影响其他电机停车
- */
-static HAL_StatusTypeDef Chassis_SendWheelRpm(const int16_t rpm[4], bool stop_on_error)
-{
-    HAL_StatusTypeDef result = HAL_OK;
-    HAL_StatusTypeDef status;
-    BSP_X42S_t motor;
-    uint8_t i;
-
-    for(i = 0U; i < 4U; i++)
-    {
-        motor = app_chassis.motor[i];
-
-        /* 清除旧应答，发送当前车轮的目标转速 */
-        osMessageQueueReset(motor_ack_queue);
-        status = App_Chassis_SetOneWheelRpm(i, rpm[i]);
-
-        if(status == HAL_OK)
-        {
-            status = Motor_WaitAck(motor->address, X42S_FUNC_SPEED, MOTOR_ACK_TIMEOUT_MS);
-        }
-        /* 记录所有失败，保留首次错误作为整体结果 */
-        if(status != HAL_OK)
-        {
-            Log_Printf("Motor %u speed FAIL:%d\r\n", (unsigned int)motor->address, (int)status);
-            if(result == HAL_OK)
-            {
-                result = status;
-            }
-            /* 停车时不提前退出，继续尝试剩余电机 */
-            if(stop_on_error)
-            {
-                break;
-            }
-        }
-        osDelay(10U);
-    }
-    return result;
-}
-
-/*
- * 流水线发送四轮转速：四条命令之间只隔 MOTOR_SEND_GAP_MS，发完以后再一起收四个应答
- * 和 Chassis_SendWheelRpm 的区别：不再“发一台、等一台应答、再延时 10 ms”，省下的是每台之间的等待
- * 命令内容和应答格式都和原来一样，没有用新的电机协议功能；仍然检查每台电机的应答
- * rpm[4]:四台电机的目标转速
- * 返回 HAL_OK：四台都返回了成功应答；HAL_TIMEOUT：超时没收齐；HAL_ERROR：有电机返回了错误应答或者发送失败
- * 失败时有些电机可能已经收到了新命令，调用者必须当作故障处理（停车）
- */
-static HAL_StatusTypeDef Chassis_SendWheelRpmFast(const int16_t rpm[4])
-{
-    X42S_AckSet_t acks;
-    X42S_Response_t response;
-    uint8_t address[4];
-    uint32_t start_tick;
-    uint32_t elapsed;
-    HAL_StatusTypeDef status;
-    uint8_t i;
-
-    for(i = 0U; i < 4U; i++)
-    {
-        address[i] = app_chassis.motor[i]->address;
-    }
-
-    if(!X42S_AckSet_Init(&acks, address, X42S_FUNC_SPEED))
-    {
-        return HAL_ERROR;
-    }
-
-    /* 只清一次队列：之后收到的应答都当作是这一批命令的 */
-    osMessageQueueReset(motor_ack_queue);
-    start_tick = osKernelGetTickCount();
-
-    for(i = 0U; i < 4U; i++)
-    {
-        status = App_Chassis_SetOneWheelRpm(i, rpm[i]);
-        if(status != HAL_OK)
-        {
-            Log_Printf("Motor %u fast send FAIL:%d\r\n", (unsigned int)address[i], (int)status);
-            return status;
-        }
-        osDelay(MOTOR_SEND_GAP_MS);
-    }
-
-    /* 收应答：按地址对号入座，直到四台都回了话或者超时 */
-    while(!X42S_AckSet_Complete(&acks))
-    {
-        elapsed = osKernelGetTickCount() - start_tick;
-        if(elapsed >= MOTOR_ACK_TIMEOUT_MS)
-        {
-            Log_Printf("Motor fast ack timeout ok:0x%02X err:0x%02X\r\n",
-                       (unsigned int)acks.ok_mask, (unsigned int)acks.err_mask);
-            return HAL_TIMEOUT;
-        }
-
-        if(osMessageQueueGet(motor_ack_queue, &response, NULL, MOTOR_ACK_TIMEOUT_MS - elapsed) == osOK)
-        {
-            X42S_AckSet_Feed(&acks, &response);
-        }
-    }
-
-    if(!X42S_AckSet_AllOk(&acks))
-    {
-        Log_Printf("Motor fast ack error ok:0x%02X err:0x%02X\r\n",
-                   (unsigned int)acks.ok_mask, (unsigned int)acks.err_mask);
-        return HAL_ERROR;
-    }
-#if APP_LOG_MOTOR_SEND_TIME
-    Log_Printf("Fast send %lu ms\r\n", (unsigned long)(osKernelGetTickCount() - start_tick));
-#endif
-    return HAL_OK;
-}
-
-/* 发车和航向修正用这个：按 MOTOR_FAST_SEND 选择流水线发送或者逐台发送；停车不用它，停车始终逐台发送 */
-#if MOTOR_FAST_SEND
-#define Chassis_ApplyWheelRpm(rpm)  Chassis_SendWheelRpmFast(rpm)
-#else
-#define Chassis_ApplyWheelRpm(rpm)  Chassis_SendWheelRpm((rpm), true)
-#endif
-
-
-/* 
- * 依次读取四个电机的当前位置，并将读取结果分别保存到pos[0]~pos[3]中
- */
-static HAL_StatusTypeDef Motor_ReadAllPositions(int32_t pos[4])
-{
-    /* 保存当前电机的位置读取结果 */
-    HAL_StatusTypeDef status;
-    uint8_t i;
-
-    for(i = 0U; i < 4U; i++)
-    {
-        /* 读取电机位置 */
-        status = Motor_ReadPosition(app_chassis.motor[i], MOTOR_ACK_TIMEOUT_MS, &pos[i]);
-        if(status != HAL_OK)
-        {
-            Log_Printf("Motor %u read pos FAIL:%d\r\n", (unsigned int)app_chassis.motor[i]->address, (int)status);
-            return status;
-        }
-    }
-    return HAL_OK;
-}
-
 /* 
  * 在机器人停止运动时，再读取一次四个电机的编码器位置和IMU航向角，计算这段时间四个轮子实际移动的距离(编码器计数差值)，然后更新机器人的里程计数据。
  * odom:里程计对象，保存机器人的位置、姿态等信息,last_pose[4]:保存上一次读取的四个电机编码器位置。
@@ -485,7 +71,7 @@ static HAL_StatusTypeDef Chassis_OdomStep(Odom_t *odom, int32_t last_pose[4])
     HAL_StatusTypeDef status;
     uint8_t i;
     /* 读取四个电机当前的编码器位置 */
-    status = Motor_ReadAllPositions(now_pos);
+    status = App_Motor_ReadAllPositions(now_pos);
     if(status != HAL_OK)
     {
         return status;
@@ -529,16 +115,18 @@ static bool Odom_TestReached(const Odom_t *odom)
     return odom->total_theta_rad >= ODOM_TEST_TARGET_RAD;
 #endif
 }
-/*
- * 航向保持：根据当前航向算出转向分量，只有取整后的值变了才重新计算并发送四轮转速
- * 为什么不每个周期都发送：Chassis_SendWheelRpm要逐台发送并等应答，一遍至少44ms
- * 每个20ms周期都发会吧里程计周期拖慢；而1rpm的分辨率下转向分量大多数周期并不变化
- * odom：里程计对象（读取当前场地航向），target_rad：目标航向，
- * turn_rpm：上一次发送出去的转向分量（输入输出：发送成功后更新）
- * wheel_rpm：四轮目标转速（输入输出：发送成功后更新）
- * 返回 HAL_OK 表示发送成功，HAL_ERROR 表示计算或发送失败，HAL_TIMEOUT 表示等待电机应答超时
- *
-*/
+
+/**
+ * @brief 根据当前航向与目标航向的偏差，动态修正四轮目标转速
+ * @param odom       里程计对象，提供当前航向角
+ * @param target_rad 目标航向角，单位为rad
+ * @param turn_rpm   上一次成功发送的转向分量，单位为rpm
+ * @param wheel_rpm  四轮目标转速数组，单位为rpm
+ * @return HAL_OK 无需调整或调整成功，其他值表示计算或通信异常
+ * @note 仅在转向分量发生变化时重新计算并发送四轮转速，
+ *       减少重复通信对底盘控制周期的影响
+ * @note 速度命令发送成功后，才更新转向分量及四轮目标转速
+ */
 static HAL_StatusTypeDef Chassis_HoldHeading(const Odom_t *odom, float target_rad, int16_t *turn_rpm, int16_t wheel_rpm[4])
 {
 #if HEADING_HOLD_ENABLE
@@ -568,7 +156,7 @@ static HAL_StatusTypeDef Chassis_HoldHeading(const Odom_t *odom, float target_ra
     {
         return status;
     }
-    status = Chassis_ApplyWheelRpm(new_rpm);
+    status = App_Motor_SetWheelRpm(new_rpm);
     if(status != HAL_OK)
     {
         return status;
@@ -615,8 +203,6 @@ void App_ControlTask(void *argument)
     };
     /* 定义机器人初始位姿 */
     const Odom_Pose_t origin = {0.0f, 0.0f, 0.0f};
-    /* 四个电机的停车转速 */
-    const int16_t zero_rpm[4] = {0, 0, 0, 0};
     /* 保存运动学计算得到的四轮目标转速 */
     int16_t wheel_rpm[4] = {0, 0, 0, 0};
     /* 当前已经发出去的转向分量，用于判断是否需要重新计算 */
@@ -655,6 +241,7 @@ void App_ControlTask(void *argument)
 
     /* 等待电机上电、IMU 开始出数据 */
     osDelay(2000);
+
     /* 初始化里程计 */
     if(!Odom_Init(&odom, &odom_cfg))
     {
@@ -668,16 +255,19 @@ void App_ControlTask(void *argument)
         Log_Printf("IMU yaw not ready, test aborted\r\n");
         status = HAL_ERROR;
     }
+
     /* 使能电机 */
     if(status == HAL_OK)
     {
-        status = Motor_SetEnableAll(1U);
+        status = App_Motor_SetAllEnabled(true);
     }
+
     /* 读取四个电机当前的编码器位置 */
     if(status == HAL_OK)
     {
-        status = Motor_ReadAllPositions(last_pos);
+        status = App_Motor_ReadAllPositions(last_pos);
     }
+
     /* 设置初始位姿并计算四轮转速 */
     if(status == HAL_OK)
     {
@@ -687,6 +277,7 @@ void App_ControlTask(void *argument)
         /* 计算四个轮子的目标转速 */
         status = App_Chassis_CalcWheelRpm(ODOM_TEST_CMD_FORWARD, ODOM_TEST_CMD_LEFT, ODOM_TEST_CMD_TURN, wheel_rpm);
     }
+
     /* 启动机器人 */
     if(status == HAL_OK)
     {
@@ -694,7 +285,7 @@ void App_ControlTask(void *argument)
         moving = true;
         Odom_Report(APP_ODOM_TEST_RUN, &odom, HAL_OK, 0U, 0U);
         /* 将四个轮子的目标转速发送给电机 */
-        status = Chassis_ApplyWheelRpm(wheel_rpm);
+        status = App_Motor_SetWheelRpm(wheel_rpm);
     }
 
     /* 固定周期更新里程计：走够距离、超时或通信失败都会退出 */
@@ -743,8 +334,8 @@ void App_ControlTask(void *argument)
         }
     }
 
-    /* 不论成功失败都停车：每台都尝试，不因单台失败中断 */
-    stop_status = Chassis_SendWheelRpm(zero_rpm, false);
+    /* 发送四轮零速命令，并保存停车操作结果 */
+    stop_status = App_Motor_Stop();
 
     if(moving)
     {
@@ -755,8 +346,9 @@ void App_ControlTask(void *argument)
             Odom_LogPose("final", &odom);
         }
     }
-    /* 尝试让四台电机失能，并保存发送与应答结果 */
-    disable_status = Motor_SetEnableAll(0U);
+
+    /* 无论零速命令是否成功，均尝试让全部电机失能 */
+    disable_status = App_Motor_SetAllEnabled(false);
 
     /* 按初始化与运动、零速命令、失能命令的顺序保留首个失败 */
     final_status = status;
